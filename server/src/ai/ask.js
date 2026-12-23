@@ -10,6 +10,19 @@ const NO_AI = "I can answer questions on the score, run rate, top scorer, wicket
 // Things the stored balls can never tell us.
 const OUT_OF_SCOPE = /\b(will|predict|who.*win|yesterday|tomorrow|last (match|game|season|year)|career|history|record|world cup|ipl|weather|pitch|toss|captain|age|born|salary|19\d\d|20\d\d)\b/i;
 
+// Words that are never a player's name, so a capitalised question word isn't mistaken for one.
+const NAME_STOPWORDS = new Set(`who what which whose how when where why the a an and or to of in on at by
+  for from with without is are was were be been has have had do does did can could should would will shall
+  may might must this that these those over overs run runs wicket wickets score scored scores total team
+  teams innings many much most more less last previous current next first second third fourth fifth sixth
+  seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth
+  eighteenth nineteenth twentieth final top best leading opening new old his her their they he she it we
+  you player players batter batters batsman batsmen bowler bowlers ball balls six sixes four fours boundary
+  boundaries extra extras wide wides noball noballs target rate required needed need partnership partnerships
+  maiden duck fifty century half powerplay keeper wicketkeeper catch catches stumped stumping lbw runout
+  crease strike batting bowling bowled out not tell show give list me about please match game both each all
+  any some still`.split(/\s+/).filter(Boolean));
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function buildFacts(store, match, question) {
@@ -36,6 +49,7 @@ function buildFacts(store, match, question) {
   return {
     innings,
     battingTeam: latest.battingTeam,
+    teams: match.teams ?? [],
     runs: card.runs,
     wickets: card.wickets,
     overs: card.overs,
@@ -49,6 +63,7 @@ function buildFacts(store, match, question) {
     bowling: latest.bowler,
     currentOver: overFigures(latest.over),
     previousOver: latest.over > 1 ? overFigures(latest.over - 1) : null,
+    overFigures: [...new Set(balls.map((b) => b.over))].sort((a, b) => a - b).map(overFigures),
     batters: card.batters,
     bowlers: card.bowlers,
   };
@@ -67,13 +82,57 @@ function findPlayer(players, question) {
   });
 }
 
+/** A capitalised word that isn't a known player, team or question word — i.e. a name we don't have. */
+function findUnknownName(question, allowed) {
+  for (const token of question.match(/\b[A-Z][a-z]+\b/g) ?? []) {
+    if (!allowed.has(token.toLowerCase())) return token;
+  }
+  return null;
+}
+
+/** The number in "over N" or "Nth over", or null. */
+function overNumberIn(q) {
+  const plain = q.match(/\bover\s*(\d+)\b/);
+  if (plain) return Number(plain[1]);
+  const ordinal = q.match(/\b(\d+)(?:st|nd|rd|th)\s+over\b/);
+  return ordinal ? Number(ordinal[1]) : null;
+}
+
 /** Returns an exact answer for a recognised question, or null. */
 export function answerFromFacts(question, f) {
   const q = question.toLowerCase();
   const sum = (key) => f.batters.reduce((total, b) => total + b[key], 0);
 
-  const bat = findPlayer(f.batters, q);
-  const bowl = findPlayer(f.bowlers, q);
+  // Partnerships aren't derivable from a single batter's line.
+  if (/\bpartnership/.test(q)) return REFUSAL;
+
+  const allPlayers = [...(f.batters ?? []), ...(f.bowlers ?? [])];
+  const player = findPlayer(allPlayers, q);
+  const knownWords = new Set();
+  for (const p of allPlayers) for (const word of p.name.split(' ')) knownWords.add(word.toLowerCase());
+  const allowedNames = new Set([...NAME_STOPWORDS, ...knownWords]);
+  for (const team of f.teams ?? []) for (const word of team.split(' ')) allowedNames.add(word.toLowerCase());
+
+  const overRef = /(last|previous|current|this)\s+over|\bover\s*\d+|\b\d+(?:st|nd|rd|th)\s+over\b/.test(q);
+  const asksWickets = /wicket|bowl|bowled|bowling/.test(q);
+
+  // A named player who isn't in this innings: never answer with someone else's numbers.
+  if (!player && findUnknownName(question, allowedNames)) return REFUSAL;
+  // A named player tied to one over: the facts only carry per-over team totals.
+  if (player && overRef) return REFUSAL;
+  // Wickets of a player who hasn't bowled: he can't have any in this innings.
+  if (player && asksWickets && !(f.bowlers ?? []).some((b) => b.name === player.name)) return REFUSAL;
+
+  // "runs in over N" is answered from that over's stored balls, or refused if not bowled yet.
+  const overNumber = overNumberIn(q);
+  if (overNumber !== null) {
+    const over = (f.overFigures ?? []).find((o) => o.over === overNumber);
+    if (!over) return REFUSAL;
+    return `Over ${overNumber} went for ${plural(over.runs, 'run')} with ${plural(over.wickets, 'wicket')}.`;
+  }
+
+  const bat = findPlayer(f.batters ?? [], q);
+  const bowl = findPlayer(f.bowlers ?? [], q);
   if (bowl && /wicket|bowl|conceded|figures|economy/.test(q)) return bowlerLine(bowl);
   if (bat) return batterLine(bat);
   if (bowl) return bowlerLine(bowl);
@@ -126,7 +185,7 @@ export async function ask(llm, store, match, question) {
   if (!facts) return { answer: 'No balls have been bowled in that innings yet.', source: 'data' };
 
   const exact = answerFromFacts(question, facts);
-  if (exact) return { answer: exact, source: 'data' };
+  if (exact) return exact === REFUSAL ? { answer: REFUSAL, source: 'refused' } : { answer: exact, source: 'data' };
   if (!llm.enabled) return { answer: NO_AI, source: 'refused' };
 
   try {

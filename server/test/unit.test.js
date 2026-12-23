@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BUCKETS, applyBall, bucketFor, emptyScore, formatOvers, nextOpenOver, pointsFor, summarise } from '../../shared/cricket.js';
-import { answerFromFacts } from '../src/ai/ask.js';
+import { ask, REFUSAL, answerFromFacts } from '../src/ai/ask.js';
 import { isFaithful, templateLine } from '../src/ai/commentary.js';
 import { nextDelivery } from '../src/cricket/simulator.js';
 import { createStore } from '../src/db.js';
@@ -103,4 +103,45 @@ test('ask: recognised questions are answered from facts, unknown ones are not gu
   assert.match(answerFromFacts('Who is the top scorer?', facts), /A\. Rane .*31 runs off 20 balls/);
   assert.match(answerFromFacts('current run rate', facts), /8\.4/);
   assert.equal(answerFromFacts('What is your favourite colour?', facts), null);
+});
+
+const askFacts = () => ({
+  innings: 1, battingTeam: 'India', teams: ['India', 'Australia'],
+  runs: 45, wickets: 1, overs: '5.0', runRate: 9,
+  ballsLeft: 90, target: null, runsNeeded: null, requiredRunRate: null,
+  extras: { wides: 2, noBalls: 1 },
+  atTheCrease: ['A. Rane', 'B. Kumar'], bowling: 'X. Singh',
+  currentOver: { over: 5, runs: 8, wickets: 0, complete: true },
+  previousOver: { over: 4, runs: 6, wickets: 0, complete: true },
+  overFigures: [
+    { over: 1, runs: 5, wickets: 0, complete: true },
+    { over: 2, runs: 9, wickets: 1, complete: true },
+  ],
+  batters: [{ name: 'A. Rane', runs: 31, balls: 20, fours: 3, sixes: 1, out: null }],
+  bowlers: [{ name: 'X. Singh', wickets: 1, runs: 12, overs: 2 }],
+});
+
+test('ask: a player who is not in this innings is refused, not guessed', () => {
+  assert.equal(answerFromFacts('How many runs has Sachin scored?', askFacts()), REFUSAL);
+});
+
+test('ask: a player limited to one over is refused (facts only carry over totals)', () => {
+  assert.equal(answerFromFacts('runs by Rane in the last over', askFacts()), REFUSAL);
+});
+
+test('ask: wickets of a player who has not bowled are refused', () => {
+  assert.equal(answerFromFacts('How many wickets has Rane taken?', askFacts()), REFUSAL);
+});
+
+test('ask: partnerships are refused', () => {
+  assert.equal(answerFromFacts('What is the current partnership?', askFacts()), REFUSAL);
+});
+
+test('ask: "runs in over N" is answered from that over\'s balls, or refused if not bowled', () => {
+  assert.equal(answerFromFacts('how many runs in over 2?', askFacts()), 'Over 2 went for 9 runs with 1 wicket.');
+  assert.equal(answerFromFacts('how many runs in over 9?', askFacts()), REFUSAL);
+});
+
+test('ask: team questions still work', () => {
+  assert.equal(answerFromFacts('How many runs have they scored?', askFacts()), 'India are 45/1 after 5.0 overs.');
 });
