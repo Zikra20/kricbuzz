@@ -1,0 +1,32 @@
+# Two hub instances behind Redis pub/sub: http://localhost:4000 and http://localhost:4001
+x-app: &app
+  build: .
+  depends_on: [redis]
+
+x-env: &env
+  JWT_SECRET: local-demo-secret-change-me
+  REDIS_URL: redis://redis:6379
+  DB_PATH: /data/krikbuzz.db
+  LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+
+services:
+  redis:
+    image: redis:7-alpine
+
+  app1:
+    <<: *app
+    environment: *env
+    volumes: [data:/data]
+    ports: ["4000:4000"]
+
+  app2:
+    <<: *app
+    environment:
+      <<: *env
+      SIMULATOR: "off" # exactly one instance bowls
+    volumes: [data:/data]
+    ports: ["4001:4000"]
+
+volumes:
+  data:
