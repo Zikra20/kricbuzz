@@ -25,6 +25,10 @@ node server/scripts/loadtest.js http://localhost:4000 50 20   # 50 clients for 2
 docker compose up --build                           # two instances + Redis
 ```
 
+### Tests
+
+`npm test` runs the unit and contract suites with Node's built-in test runner. The contract suite exercises the real HTTP API and WebSocket, but the AI is **never** called for real: `createApp` accepts an injected `llmClient`, so tests pass a small fake (`{ enabled, complete }`). This covers an LLM `BLOCK` verdict returning HTTP 422, a model that never responds not delaying the ball broadcast, and unusable batch output falling back to templates.
+
 ### AI key
 
 Get a free key from Google AI Studio (Gemini), Groq or OpenRouter, then set `LLM_PROVIDER` and `LLM_API_KEY`. Free limits and model names change often, so check the provider's limits page and set `LLM_MODEL` if the default is gone. Without a key the app still works: template commentary, word-list moderation, and data-only answers.
@@ -48,6 +52,8 @@ React app ──HTTP──▶ Express API ──▶ SQLite
 | `server/src/ai/` | LLM client, commentary, moderation, ask, summary, number guard |
 | `server/src/db.js` | All SQL |
 | `client/src/useLiveMatch.js` | Snapshot, socket, reconnect and offline copy |
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the request/socket flows, the module map and the failure modes in detail.
 
 ## Database choice: SQLite
 
@@ -89,18 +95,30 @@ Admins have every fan permission.
 3. The hub sends stored balls after it in batches. When a batch comes back short, it adds the socket to the live room in the same synchronous block, so no ball can fall in between.
 4. Each socket has its own cursor: duplicates are skipped, and if pub/sub ever skips a number the hub fills the gap from the database.
 
-Chat and leaderboard are re-fetched after reconnecting.
+Chat and leaderboard are re-fetched after reconnecting. Each loads on its own: a panel shows a loading state, an error state with a **Retry** button if its fetch fails, and its empty state only after a successful load that returned nothing.
 
 ## How the AI is stopped from inventing stats
 
 - **Common questions never reach the model.** Score, run rate, players, overs, target and extras are computed from the stored balls and written by code.
 - **Out-of-scope questions** (predictions, history, weather and so on) are refused up front.
+- **A question the data cannot answer is refused, not guessed.** The exact refusals are: a named player who is not in this innings, a named player's figures limited to a single over (the facts only hold per-over team totals), a player's wickets when that player has not bowled, and anything about partnerships. "Runs in over N" is answered from that over's stored balls, or refused if the over has not been bowled. Ordinary team questions ("How many runs have they scored?") still answer from the facts.
 - **Other questions** send the computed facts to the model with instructions to use only those or reply `REFUSE`.
 - **Output check:** an answer containing any number not present in the facts is discarded and replaced by a refusal. Commentary and summaries get the same check; commentary also can't claim a four, six or wicket that didn't happen.
 
 Honest limit: on the free-form path, the check can't catch a real number attached to the wrong thing. Classifying the question into a fixed set of queries would close that, at the cost of flexibility.
 
 Chat moderation runs a local word list, then the LLM. If the LLM is down it fails open (the word list still applies).
+
+### Commentary batching
+
+Commentary must not slow the feed, and free LLM tiers are rate limited, so balls are batched:
+
+- A ball reaches fans instantly with `commentary: null`; the AI line follows separately.
+- Balls are queued and flushed at most once every 6 seconds, up to 5 per call. One call asks for a JSON array of `{ seq, line }` and the model sees only each ball's own facts.
+- Each returned line is checked with the faithfulness rules against *its own* ball. A missing, unfaithful, malformed or failed line is replaced by the template (`templateLine`), so every ball still gets a line.
+- With no LLM key, no connected viewers, or the per-minute quota used up, the template is written immediately.
+
+The app calls `commentator.close()` on shutdown to clear the pending batch timer.
 
 ## What breaks first at 100,000 fans
 
@@ -114,7 +132,16 @@ The Docker Compose setup shares one SQLite file, which demonstrates the two-inst
 
 ## Deploy
 
-Build from the `Dockerfile` on any host that supports WebSockets and long-running processes (not serverless). Set `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `LLM_API_KEY`; the app listens on `PORT`. Many free tiers have a temporary filesystem and sleep when idle: mount a disk at `DB_PATH` to keep data, and open the site before a demo to wake it.
+The `Dockerfile` builds **one** image that serves the API, the WebSocket and the built web app on a single port (`4000`), so it needs no separate static host. It is a long-running Node server, so it must go on a host that supports WebSockets and long-lived processes — not a serverless/edge platform.
+
+```bash
+docker build -t krikbuzz-live .
+docker run -p 4000:4000 --env-file .env -v krikbuzz-data:/data krikbuzz-live
+```
+
+Set `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `LLM_API_KEY` as environment variables in the host's dashboard. Point `DB_PATH` at a mounted volume (e.g. `/data/krikbuzz.db`) so data survives restarts. The app listens on `PORT` (default 4000) and answers `GET /api/health`.
+
+Many free tiers have a temporary filesystem and sleep when idle: mount a disk and open the site before a demo to wake it. `docker-compose.yml` is only for demonstrating two hub instances + Redis on one machine.
 
 ## Bonus features
 
