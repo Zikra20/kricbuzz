@@ -93,12 +93,12 @@ export default function App() {
               <div className="column">
                 <div className="pane" data-pane="predict">
                   <Predict {...signedIn} nextOver={live.nextOver} leaderboard={live.leaderboard} />
-                  <Leaderboard rows={live.leaderboard} userId={session?.user.id} />
+                  <Leaderboard rows={live.leaderboard} status={live.leaderboardStatus} onRetry={live.retryLeaderboard} userId={session?.user.id} />
                 </div>
               </div>
               <div className="column">
                 <div className="pane" data-pane="ask"><Ask {...signedIn} /></div>
-                <div className="pane" data-pane="chat"><Chat {...signedIn} messages={live.chat} userId={session?.user.id} /></div>
+                <div className="pane" data-pane="chat"><Chat {...signedIn} messages={live.chat} status={live.chatStatus} onRetry={live.retryChat} userId={session?.user.id} /></div>
               </div>
             </div>
           </>

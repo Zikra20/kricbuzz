@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { api, storage } from './api.js';
 
 const SILENCE_LIMIT_MS = 12_000; // balls arrive every few seconds, so this means the socket is dead
@@ -6,6 +6,8 @@ const SILENCE_LIMIT_MS = 12_000; // balls arrive every few seconds, so this mean
 const initial = {
   status: 'loading', connection: 'connecting',
   match: null, balls: [], nextOver: null, summary: null, chat: [], leaderboard: [], savedAt: null,
+  // Chat and leaderboard load separately from the match, so they carry their own status.
+  chatStatus: 'loading', leaderboardStatus: 'loading',
 };
 
 const addChat = (chat, message) =>
@@ -35,6 +37,10 @@ function reducer(state, action) {
       return { ...state, chat: addChat(state.chat, action.message) };
     case 'leaderboard':
       return { ...state, leaderboard: action.leaderboard };
+    case 'chatStatus':
+      return { ...state, chatStatus: action.value };
+    case 'leaderboardStatus':
+      return { ...state, leaderboardStatus: action.value };
     case 'summary':
       return { ...state, summary: action.summary };
     default:
@@ -50,6 +56,8 @@ export function useLiveMatch(matchId, onBall) {
   const [state, dispatch] = useReducer(reducer, initial);
   const onBallRef = useRef(onBall);
   onBallRef.current = onBall;
+  // Filled in by the effect below so the UI can retry each side panel on its own.
+  const sideData = useRef({ chat: null, leaderboard: null });
 
   useEffect(() => {
     let socket;
@@ -60,14 +68,36 @@ export function useLiveMatch(matchId, onBall) {
     let lastSeq = null; // null until the first snapshot arrives
     let stopped = false;
 
-    const refreshSideData = async () => {
-      // Chat and leaderboard aren't replayed by sequence number, so re-read them after a gap.
-      const [{ messages }, { leaderboard }] = await Promise.all([
-        api(`/matches/${matchId}/chat`), api(`/matches/${matchId}/leaderboard`),
-      ]);
-      messages.forEach((message) => dispatch({ type: 'chat', message }));
-      dispatch({ type: 'leaderboard', leaderboard });
+    const loadChat = async () => {
+      dispatch({ type: 'chatStatus', value: 'loading' });
+      try {
+        const { messages } = await api(`/matches/${matchId}/chat`);
+        if (stopped) return;
+        messages.forEach((message) => dispatch({ type: 'chat', message }));
+        dispatch({ type: 'chatStatus', value: 'ready' });
+      } catch {
+        if (!stopped) dispatch({ type: 'chatStatus', value: 'error' });
+      }
     };
+
+    const loadLeaderboard = async () => {
+      dispatch({ type: 'leaderboardStatus', value: 'loading' });
+      try {
+        const { leaderboard } = await api(`/matches/${matchId}/leaderboard`);
+        if (stopped) return;
+        dispatch({ type: 'leaderboard', leaderboard });
+        dispatch({ type: 'leaderboardStatus', value: 'ready' });
+      } catch {
+        if (!stopped) dispatch({ type: 'leaderboardStatus', value: 'error' });
+      }
+    };
+
+    // Chat and leaderboard aren't replayed by sequence number, so re-read them after a gap.
+    const refreshSideData = () => {
+      loadChat();
+      loadLeaderboard();
+    };
+    sideData.current = { chat: loadChat, leaderboard: loadLeaderboard };
 
     const retry = () => {
       if (stopped) return;
@@ -94,7 +124,7 @@ export function useLiveMatch(matchId, onBall) {
         attempts = 0;
         dispatch({ type: 'connection', value: 'live' });
         watchSilence();
-        refreshSideData().catch(() => {});
+        refreshSideData();
       };
       socket.onmessage = ({ data }) => {
         const message = JSON.parse(data);
@@ -158,5 +188,8 @@ export function useLiveMatch(matchId, onBall) {
     storage.set(`match:${matchId}`, { match, balls, nextOver, summary, savedAt: Date.now() });
   }, [saveKey]);
 
-  return state;
+  const retryChat = useCallback(() => sideData.current.chat?.(), []);
+  const retryLeaderboard = useCallback(() => sideData.current.leaderboard?.(), []);
+
+  return { ...state, retryChat, retryLeaderboard };
 }

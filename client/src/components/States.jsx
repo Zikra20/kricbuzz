@@ -14,3 +14,12 @@ export function Empty({ title, children }) {
 export function ErrorNote({ message }) {
   return message ? <p className="error" role="alert">{message}</p> : null;
 }
+
+export function Retry({ message, onRetry }) {
+  return (
+    <div className="state">
+      <ErrorNote message={message} />
+      <button type="button" onClick={onRetry}>Retry</button>
+    </div>
+  );
+}

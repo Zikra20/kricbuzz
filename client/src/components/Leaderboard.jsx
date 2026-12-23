@@ -1,12 +1,10 @@
-import { Empty } from './States.jsx';
+import { Empty, Loading, Retry } from './States.jsx';
 
-export default function Leaderboard({ rows, userId }) {
+export default function Leaderboard({ rows, userId, status, onRetry }) {
   return (
     <section className="panel" aria-labelledby="board-title">
       <h2 id="board-title">Leaderboard</h2>
-      {rows.length === 0 ? (
-        <Empty title="No points yet">Call an over to get your name on the table.</Empty>
-      ) : (
+      {rows.length > 0 ? (
         <table>
           <thead><tr><th scope="col">Fan</th><th scope="col">Correct</th><th scope="col">Points</th></tr></thead>
           <tbody>
@@ -19,6 +17,12 @@ export default function Leaderboard({ rows, userId }) {
             ))}
           </tbody>
         </table>
+      ) : status === 'loading' ? (
+        <Loading label="Loading leaderboard" />
+      ) : status === 'error' ? (
+        <Retry message="Leaderboard could not be loaded." onRetry={onRetry} />
+      ) : (
+        <Empty title="No points yet">Call an over to get your name on the table.</Empty>
       )}
     </section>
   );

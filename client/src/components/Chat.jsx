@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import SignInPrompt from './SignInPrompt.jsx';
-import { Empty, ErrorNote } from './States.jsx';
+import { Empty, ErrorNote, Loading, Retry } from './States.jsx';
 
-export default function Chat({ token, onSignIn, onExpired, messages, userId }) {
+export default function Chat({ token, onSignIn, onExpired, messages, userId, status, onRetry }) {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
@@ -33,9 +33,7 @@ export default function Chat({ token, onSignIn, onExpired, messages, userId }) {
   return (
     <section className="panel" aria-labelledby="chat-title">
       <h2 id="chat-title">Fan chat</h2>
-      {messages.length === 0 ? (
-        <Empty title="Quiet in the stands">Start the conversation.</Empty>
-      ) : (
+      {messages.length > 0 ? (
         <ul className="chat" ref={listRef} role="log" aria-label="Chat messages" tabIndex={0}>
           {messages.map((m) => (
             <li key={m.id} className={m.userId === userId ? 'me' : undefined}>
@@ -43,6 +41,12 @@ export default function Chat({ token, onSignIn, onExpired, messages, userId }) {
             </li>
           ))}
         </ul>
+      ) : status === 'loading' ? (
+        <Loading label="Loading chat" />
+      ) : status === 'error' ? (
+        <Retry message="Chat could not be loaded." onRetry={onRetry} />
+      ) : (
+        <Empty title="Quiet in the stands">Start the conversation.</Empty>
       )}
       {token ? (
         <form className="row" onSubmit={send}>
