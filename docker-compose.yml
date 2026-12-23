@@ -4,7 +4,7 @@ x-app: &app
   depends_on: [redis]
 
 x-env: &env
-  JWT_SECRET: local-demo-secret-change-me
+  JWT_SECRET: ${JWT_SECRET:-local-demo-secret-change-me}
   REDIS_URL: redis://redis:6379
   DB_PATH: /data/krikbuzz.db
   LLM_PROVIDER: ${LLM_PROVIDER:-gemini}

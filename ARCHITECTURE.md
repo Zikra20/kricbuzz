@@ -190,6 +190,22 @@ One file, synchronous driver, real constraints ([db.js](server/src/db.js)):
 
 The AI is never called for real: `createApp` accepts `config.llmClient`, so tests inject a small fake `{ enabled, complete }`. This is how "LLM `BLOCK` → 422", "a model that never responds still broadcasts the ball", and "bad batch output → templates" are tested deterministically.
 
+## Trade-offs
+
+Deliberate choices, and what each one costs:
+
+| Choice | Why | The cost accepted |
+|---|---|---|
+| SQLite via `better-sqlite3` (synchronous) | Zero-ops; the `predictions` primary key *is* the "one per fan per over" rule; a sync driver makes "check-then-write" and "replay-then-subscribe" atomic in one process | One writer and one machine; multi-instance means Postgres (only `db.js` changes, its calls become async) |
+| Commentary batched every 6 s, up to 5 balls | Protects free LLM quotas and keeps the AI off the feed's critical path | A line can lag its ball by up to 6 s; the ball itself is never delayed |
+| Answer from computed facts; LLM only for the rest | Every number a user sees is computed in code, not generated | The number guard can't catch a *correct* number attached to the wrong thing; a fixed-query classifier would close that at the cost of flexibility |
+| Moderation fails open | Chat stays usable during an LLM outage | A clever abusive message can slip through while the model is down (the word list still applies) |
+| Replay-then-live in one synchronous block | No ball can fall into the gap between catch-up and live | Correctness is tied to Node's single thread and the synchronous driver |
+| `seq` grows forever across looping demo games | Reconnect cursors stay monotonic; over 1 of a new game is a fresh prediction window | Unbounded ball history; `/state` serves only the current game |
+| One image serves API + WS + static | One URL, no CORS, one deploy target | Static assets can't move to a CDN without splitting the build |
+| In-memory rate limits | Simple, no extra dependency | Per process; several instances need the counters in Redis |
+| No seeded fan account | Nothing to leak; signup is open | A reviewer must create an account first (see README "Test logins") |
+
 ## Scaling and failure modes
 
 Single process, but several seams are built for scale:

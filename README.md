@@ -33,6 +33,32 @@ docker compose up --build                           # two instances + Redis
 
 Get a free key from Google AI Studio (Gemini), Groq or OpenRouter, then set `LLM_PROVIDER` and `LLM_API_KEY`. Free limits and model names change often, so check the provider's limits page and set `LLM_MODEL` if the default is gone. Without a key the app still works: template commentary, word-list moderation, and data-only answers.
 
+## Test logins
+
+The app seeds no fan account. Two roles exist:
+
+- **Fan** — open the app, choose **Sign in**, and create an account with any email and a password of 6 characters or more (or `POST /api/auth/signup` with `{ email, password, name }`). Fans can chat, predict an over and ask questions.
+- **Admin** — set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` before `npm start`; that account is created (or promoted) at boot and is the only role allowed to call `POST /api/matches/:id/simulate`. The example values in `.env.example` are `admin@example.com` / `change-this-password`.
+
+There are no shared credentials: on a hosted demo, sign up with any email you like.
+
+## Feature status
+
+| Feature | Status |
+|---|---|
+| Live scoreboard + ball-by-ball feed over WebSocket | Built |
+| Reconnect replay by `seq` (no missed balls) | Built |
+| Over predictions + points leaderboard | Built |
+| Moderated fan chat (word list + LLM; 422 on abuse, 429 on spam) | Built |
+| "Ask the match" grounded answers + explicit refusals | Built |
+| Batched, faithfulness-checked AI commentary | Built |
+| Per-innings AI summary | Built |
+| Installable PWA with an offline scorecard copy | Built |
+| Voice "Ask the match" (Web Speech API) | Built (browser-dependent) |
+| Wicket alerts in a background tab | Built (not server push) |
+| Two-instance hub + Redis pub/sub | Built (demo only: `docker compose up`) |
+| Postgres, multi-node scaling, Redis rate limits | Not built — seams only (`REDIS_URL`, `db.js`) |
+
 ## Architecture
 
 ```
@@ -119,6 +145,19 @@ Commentary must not slow the feed, and free LLM tiers are rate limited, so balls
 - With no LLM key, no connected viewers, or the per-minute quota used up, the template is written immediately.
 
 The app calls `commentator.close()` on shutdown to clear the pending batch timer.
+
+## AI usage log
+
+Every model call goes through one client, `llm.complete(system, user, { timeoutMs, maxTokens })`, and degrades to code when there is no key.
+
+| Feature | Trigger | Model call | Guardrail / fallback |
+|---|---|---|---|
+| Commentary | After each ball, batched ≤ once / 6 s, ≤ 5 balls per call | 1 call, `maxTokens 800`, `timeout 6 s` | Each line checked by `isFaithful`; a missing, bad or failed line → `templateLine`. Skipped (template) with no key, no viewers, or the per-minute quota spent (`LLM_COMMENTARY_RPM`, default 10) |
+| Chat moderation | Every chat message | 1 call, `timeout 4 s` | Local word list runs first and returns 422 without spending quota; an LLM `BLOCK` also returns 422; a model error **fails open** |
+| Ask the match | Only free-form questions the code cannot answer from the facts | 1 call, `timeout 8 s` | `REFUSE`, or a number outside the facts → `REFUSAL`; with no key it answers from data only |
+| Innings summary | Once, when an innings ends | 1 call, `timeout 8 s` | Number guard; otherwise the code-built headline (`source: template`) |
+
+Quota guards: chat 5 / 10 s per user, Ask 10 / 60 s per user, commentary `LLM_COMMENTARY_RPM` per process. None of these calls are on the ball broadcast path.
 
 ## What breaks first at 100,000 fans
 
