@@ -1,10 +1,18 @@
 import { createLimiter } from '../rateLimit.js';
 import { usesOnlyKnownNumbers } from './guard.js';
 
-const SYSTEM = `You are a lively cricket commentator. Write ONE sentence, at most 20 words, about this delivery.
-Use only the fields in the JSON. Do not mention scores, totals, records or history. No emojis, no quotation marks.`;
+const SYSTEM = `You are a lively cricket commentator. The user message is a JSON array of deliveries.
+For each delivery write ONE sentence, at most 20 words, about that delivery only.
+Use only the fields of that delivery's own object. Do not mention scores, totals, records or history.
+No emojis, no quotation marks.
+Reply with a JSON array only, one object per delivery in the same order: [{"seq": <the delivery's seq>, "line": "<your sentence>"}].`;
 
-/** The only data the model sees: this delivery, nothing else. */
+/** Batch window: at most one LLM call per this period. */
+export const BATCH_MS = 6_000;
+/** Balls per LLM call. One call covers up to this many deliveries. */
+export const BATCH_SIZE = 5;
+
+/** The only data the model sees: each delivery's own facts, nothing else. */
 const factsFor = (ball) => ({
   over: ball.over,
   ballOfOver: ball.ball,
@@ -35,31 +43,90 @@ export function isFaithful(line, ball) {
   return usesOnlyKnownNumbers(line, factsFor(ball));
 }
 
+/** Pulls {"seq", "line"} pairs out of model output, tolerating prose around the JSON. */
+export function parseLines(raw) {
+  const lines = new Map();
+  if (typeof raw !== 'string') return lines;
+  const start = raw.indexOf('[');
+  const end = raw.lastIndexOf(']');
+  if (start === -1 || end === -1 || end < start) return lines;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return lines;
+  }
+  if (!Array.isArray(parsed)) return lines;
+  for (const item of parsed) {
+    if (item && Number.isInteger(item.seq) && typeof item.line === 'string') {
+      lines.set(item.seq, item.line.trim());
+    }
+  }
+  return lines;
+}
+
 export function createCommentator({ llm, store, bus, perMinute, hasAudience }) {
   const budget = createLimiter(perMinute, 60_000);
+  const queue = [];
+  let timer = null;
+  let closed = false;
 
-  async function write(ball) {
-    // Spend free-tier quota only when someone is watching.
-    if (llm.enabled && hasAudience() && budget('commentary').allowed) {
-      try {
-        const line = await llm.complete(SYSTEM, JSON.stringify(factsFor(ball)), { timeoutMs: 4000 });
-        if (isFaithful(line, ball)) return { commentary: line, source: 'ai' };
-      } catch (err) {
-        console.warn('Commentary fallback:', err.message);
-      }
+  const publish = (ball, commentary, source) => {
+    store.setCommentary(ball.matchId, ball.seq, commentary, source);
+    bus.publish(ball.matchId, { type: 'commentary', seq: ball.seq, commentary, source });
+  };
+  const useTemplate = (ball) => publish(ball, templateLine(ball), 'template');
+
+  function schedule() {
+    if (closed || timer || !queue.length) return;
+    timer = setTimeout(flush, BATCH_MS);
+  }
+
+  /** Sends up to BATCH_SIZE queued balls in one call; anything unanswered falls back to templates. */
+  async function flush() {
+    timer = null;
+    if (closed) return;
+    const batch = queue.splice(0, BATCH_SIZE);
+    if (!batch.length) return;
+
+    // No model, no audience, or no quota left: everyone still gets a line right away.
+    if (!llm.enabled || !hasAudience() || !budget('commentary').allowed) {
+      batch.forEach(useTemplate);
+      schedule();
+      return;
     }
-    return { commentary: templateLine(ball), source: 'template' };
+
+    try {
+      const payload = JSON.stringify(batch.map((ball) => ({ seq: ball.seq, ...factsFor(ball) })));
+      const raw = await llm.complete(SYSTEM, payload, { timeoutMs: 6000, maxTokens: 800 });
+      const lines = parseLines(raw);
+      for (const ball of batch) {
+        const line = lines.get(ball.seq);
+        if (typeof line === 'string' && line && isFaithful(line, ball)) publish(ball, line, 'ai');
+        else useTemplate(ball);
+      }
+    } catch (err) {
+      console.warn('Commentary fallback:', err.message);
+      batch.forEach(useTemplate);
+    }
+    schedule();
   }
 
   return {
     /** Fire and forget: the ball is already on its way to fans. */
     commentOn(ball) {
-      write(ball)
-        .then(({ commentary, source }) => {
-          store.setCommentary(ball.matchId, ball.seq, commentary, source);
-          bus.publish(ball.matchId, { type: 'commentary', seq: ball.seq, commentary, source });
-        })
-        .catch((err) => console.error('Commentary failed:', err.message));
+      // Match the old behaviour exactly when there's no model or nobody watching.
+      if (!llm.enabled || !hasAudience()) {
+        useTemplate(ball);
+        return;
+      }
+      queue.push(ball);
+      schedule();
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      timer = null;
     },
   };
 }

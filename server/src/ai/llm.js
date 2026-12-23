@@ -2,7 +2,7 @@
 export function createLlm({ apiKey, baseUrl, model }) {
   return {
     enabled: Boolean(apiKey),
-    async complete(system, user, { timeoutMs = 5000 } = {}) {
+    async complete(system, user, { timeoutMs = 5000, maxTokens = 600 } = {}) {
       if (!apiKey) throw new Error('No LLM_API_KEY set');
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -10,7 +10,7 @@ export function createLlm({ apiKey, baseUrl, model }) {
         body: JSON.stringify({
           model,
           temperature: 0.3,
-          max_tokens: 600, // some models spend part of this on reasoning
+          max_tokens: maxTokens, // batched commentary asks for enough room for several lines
           ...(model.startsWith('openai/gpt-oss') && { reasoning_effort: 'low' }),
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
         }),

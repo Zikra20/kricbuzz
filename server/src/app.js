@@ -61,6 +61,7 @@ export async function createApp(config) {
     matchService,
     async close() {
       stopSimulator();
+      commentator.close();
       hub.close();
       await bus.close();
       await new Promise((resolve) => server.close(resolve));
