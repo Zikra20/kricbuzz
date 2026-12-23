@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BUCKETS, applyBall, bucketFor, emptyScore, formatOvers, nextOpenOver, pointsFor, summarise } from '../../shared/cricket.js';
-import { ask, REFUSAL, answerFromFacts } from '../src/ai/ask.js';
-import { isFaithful, templateLine } from '../src/ai/commentary.js';
+import { REFUSAL, answerFromFacts } from '../src/ai/ask.js';
+import { createCommentator, isFaithful, templateLine } from '../src/ai/commentary.js';
 import { nextDelivery } from '../src/cricket/simulator.js';
 import { createStore } from '../src/db.js';
 import { placePrediction, settlePredictions } from '../src/predictions.js';
@@ -96,6 +96,42 @@ test('AI commentary that claims something the ball does not show is rejected', (
   assert.equal(isFaithful('A smashes a six!', dot), false);
   assert.equal(isFaithful('That is his 50th run.', dot), false);
   assert.ok(templateLine(dot).includes('Dot ball'));
+});
+
+/** Runs the commentator with a fake model and collects what it publishes for each ball. */
+async function commentate(llm, balls) {
+  const recorded = [];
+  const store = { setCommentary: (_matchId, seq, commentary, source) => recorded.push({ seq, commentary, source }) };
+  const bus = { publish: () => {} };
+  const commentator = createCommentator({ llm, store, bus, perMinute: 60, hasAudience: () => true, batchMs: 5 });
+  balls.forEach((b) => commentator.commentOn(b));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  commentator.close();
+  return recorded;
+}
+
+test('batched commentary falls back to templates when the model output is not usable JSON', async () => {
+  const llm = { enabled: true, complete: async () => 'Sorry, I cannot help with that.' };
+  const balls = Array.from({ length: 5 }, (_, i) => ball({ matchId: 'demo', seq: i + 1 }));
+  const recorded = await commentate(llm, balls);
+  assert.equal(recorded.length, 5);
+  assert.ok(recorded.every((r) => r.source === 'template'), 'every ball still gets a line');
+});
+
+test('batched commentary keeps faithful lines and replaces unfaithful ones with the template', async () => {
+  const dot = ball({ matchId: 'demo', seq: 1, over: 3, ball: 2 });
+  const six = ball({ matchId: 'demo', seq: 2, over: 3, ball: 3, runsOffBat: 6 });
+  const llm = {
+    enabled: true,
+    complete: async () => JSON.stringify([
+      { seq: 1, line: 'That is a huge six!' }, // a dot ball can never be a six
+      { seq: 2, line: 'Six! Into the stands.' },
+    ]),
+  };
+  const recorded = await commentate(llm, [dot, six]);
+  assert.equal(recorded.find((r) => r.seq === 1).source, 'template');
+  assert.equal(recorded.find((r) => r.seq === 1).commentary, templateLine(dot));
+  assert.equal(recorded.find((r) => r.seq === 2).source, 'ai');
 });
 
 test('ask: recognised questions are answered from facts, unknown ones are not guessed', () => {

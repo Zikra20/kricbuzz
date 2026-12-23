@@ -19,7 +19,7 @@ export async function createApp(config) {
   const store = createStore(config.dbPath, config.oversPerInnings);
   const bus = createBus(config.redisUrl);
   const hub = createHub({ server, store, bus });
-  const llm = createLlm(config.llm);
+  const llm = config.llmClient ?? createLlm(config.llm);
   const auth = createAuth({ store, config });
   const commentator = createCommentator({
     llm, store, bus,

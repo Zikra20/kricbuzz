@@ -65,7 +65,7 @@ export function parseLines(raw) {
   return lines;
 }
 
-export function createCommentator({ llm, store, bus, perMinute, hasAudience }) {
+export function createCommentator({ llm, store, bus, perMinute, hasAudience, batchMs = BATCH_MS }) {
   const budget = createLimiter(perMinute, 60_000);
   const queue = [];
   let timer = null;
@@ -79,7 +79,7 @@ export function createCommentator({ llm, store, bus, perMinute, hasAudience }) {
 
   function schedule() {
     if (closed || timer || !queue.length) return;
-    timer = setTimeout(flush, BATCH_MS);
+    timer = setTimeout(flush, batchMs);
   }
 
   /** Sends up to BATCH_SIZE queued balls in one call; anything unanswered falls back to templates. */

@@ -34,6 +34,26 @@ async function call(path, { token, body, method = body ? 'POST' : 'GET' } = {}) 
 
 const bowl = (n) => call('/api/matches/demo/simulate', { token: admin, body: { balls: n } });
 
+/** A throwaway app that uses a supplied fake model instead of the real HTTP client. */
+async function standaloneApp(llmClient) {
+  const instance = await createApp(loadConfig({
+    dbPath: ':memory:', simulate: false, redisUrl: undefined,
+    adminEmail: 'admin@test.dev', adminPassword: 'admin-pass',
+    llm: { apiKey: '', commentaryPerMinute: 0 }, llmClient,
+  }));
+  await new Promise((resolve) => instance.server.listen(0, resolve));
+  return { instance, url: `http://localhost:${instance.server.address().port}` };
+}
+
+async function callOn(url, path, { token, body, method = body ? 'POST' : 'GET' } = {}) {
+  const res = await fetch(url + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+    body: body && JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
 /** Opens a socket and collects messages until `count` have arrived. */
 function listen(query, count) {
   const ws = new WebSocket(`${base.replace('http', 'ws')}/ws?${query}`);
@@ -131,4 +151,40 @@ test('ask returns grounded answers and refuses the unanswerable', async () => {
   const score = balls.at(-1).score;
   assert.ok((await askIt('What is the score?')).body.answer.includes(`${score.runs}/${score.wickets}`));
   assert.match((await askIt('Who will win?')).body.answer, /can only answer/);
+});
+
+test('chat: an LLM BLOCK verdict is answered with 422', async () => {
+  const { instance, url } = await standaloneApp({ enabled: true, complete: async () => 'BLOCK' });
+  try {
+    const { body } = await callOn(url, '/api/auth/login', { body: { email: 'admin@test.dev', password: 'admin-pass' } });
+    // "fool" is not in the word list, so only the model can block it.
+    const res = await callOn(url, '/api/matches/demo/chat', { token: body.token, body: { text: 'you are a fool' } });
+    assert.equal(res.status, 422);
+  } finally {
+    await instance.close();
+  }
+});
+
+test('a slow LLM does not delay the ball broadcast', async () => {
+  const slow = { enabled: true, complete: () => new Promise(() => {}) }; // never resolves
+  const { instance, url } = await standaloneApp(slow);
+  try {
+    const { body } = await callOn(url, '/api/auth/login', { body: { email: 'admin@test.dev', password: 'admin-pass' } });
+    const ws = new WebSocket(`${url.replace('http', 'ws')}/ws?matchId=demo`);
+    await new Promise((resolve) => ws.on('open', resolve));
+    const ball = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no ball broadcast within one second')), 1000);
+      ws.on('message', (data) => {
+        const message = JSON.parse(data);
+        if (message.type === 'ball') { clearTimeout(timer); resolve(message); }
+      });
+    });
+    const start = performance.now();
+    assert.equal((await callOn(url, '/api/matches/demo/simulate', { token: body.token, body: { balls: 1 } })).status, 200);
+    await ball;
+    assert.ok(performance.now() - start < 1000, 'the ball arrived without waiting for the model');
+    ws.close();
+  } finally {
+    await instance.close();
+  }
 });
